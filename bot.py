@@ -200,7 +200,7 @@ def create_code_embed(code: str, code_date: str = None, added_by: str = "Auto"):
     redeem_count = get_redeem_count(code)
 
     embed = discord.Embed(
-        description=f"### `{code}`",
+        description=f"```\n{code}\n```",
         color=0x57F287
     )
 
