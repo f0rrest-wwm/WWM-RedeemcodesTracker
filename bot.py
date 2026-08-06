@@ -8,6 +8,7 @@ import os
 from datetime import datetime
 from playwright.async_api import async_playwright
 import asyncio
+import re
 
 load_dotenv()
 TOKEN = os.getenv("TOKEN")
@@ -24,42 +25,53 @@ bot = commands.Bot(command_prefix="!", intents=intents)
 
 
 class CodeView(discord.ui.View):
-    def __init__(self, code):
+    def __init__(self, code: str):
         super().__init__(timeout=None)
         self.code = code
 
-    @discord.ui.button(label="Redeem", style=discord.ButtonStyle.green)
-    async def redeem(self, i: discord.Interaction, b: discord.ui.Button):
+        redeem_btn = discord.ui.Button(
+            label="Redeem",
+            style=discord.ButtonStyle.green,
+            custom_id=f"redeem:{code}"
+        )
+        status_btn = discord.ui.Button(
+            label="Status",
+            style=discord.ButtonStyle.blurple,
+            custom_id=f"status:{code}"
+        )
+
+        redeem_btn.callback = self.redeem_callback
+        status_btn.callback = self.status_callback
+
+        self.add_item(redeem_btn)
+        self.add_item(status_btn)
+
+    async def redeem_callback(self, interaction: discord.Interaction):
         try:
             cursor.execute(
                 "INSERT INTO redeemed VALUES(?,?,?,?)",
-                (self.code, str(i.user.id), i.user.name, datetime.now().isoformat())
+                (self.code, str(interaction.user.id), interaction.user.name, datetime.now().isoformat())
             )
             conn.commit()
-            await i.response.send_message(f"✅ You redeemed `{self.code}`", ephemeral=True)
+            await interaction.response.send_message(f"✅ You redeemed `{self.code}`", ephemeral=True)
         except sqlite3.IntegrityError:
-            await i.response.send_message("⚠️ You already redeemed this code.", ephemeral=True)
+            await interaction.response.send_message("⚠️ You already redeemed this code.", ephemeral=True)
 
-    @discord.ui.button(label="Status", style=discord.ButtonStyle.blurple)
-    async def status(self, i: discord.Interaction, b: discord.ui.Button):
+    async def status_callback(self, interaction: discord.Interaction):
         cursor.execute("SELECT username FROM redeemed WHERE code=?", (self.code,))
         users = [r[0] for r in cursor.fetchall()]
         txt = "Nobody redeemed this yet." if not users else "\n".join(users)
-        await i.response.send_message(f"**{self.code}**\n```\n{txt}\n```", ephemeral=True)
+        await interaction.response.send_message(f"**{self.code}**\n```\n{txt}\n```", ephemeral=True)
 
 
 class SetupView(discord.ui.View):
     @discord.ui.select(cls=discord.ui.ChannelSelect, channel_types=[discord.ChannelType.text], placeholder="Select code channel")
-    async def pick(self, i: discord.Interaction, s: discord.ui.Select):
-        ch = s.values[0]
-        cursor.execute("INSERT OR REPLACE INTO guild_settings VALUES(?,?)", (str(i.guild.id), str(ch.id)))
+    async def pick(self, interaction: discord.Interaction, select: discord.ui.Select):
+        ch = select.values[0]
+        cursor.execute("INSERT OR REPLACE INTO guild_settings VALUES(?,?)", (str(interaction.guild.id), str(ch.id)))
         conn.commit()
-        await i.response.edit_message(
-            content=(
-                f"✅ **Setup Complete!**\n\n"
-                f"Redeem codes will now be posted in {ch.mention}.\n\n"
-                f"You can now use **/addcode**."
-            ),
+        await interaction.response.edit_message(
+            content=f"✅ **Setup Complete!**\n\nRedeem codes will now be posted in {ch.mention}.\n\nYou can now use **/addcode**.",
             view=None
         )
 
@@ -80,24 +92,14 @@ async def scrape_codes():
             browser = await p.chromium.launch(headless=True)
             page = await browser.new_page()
             await page.goto("https://codes.yar.gg/", wait_until="networkidle", timeout=60000)
+            await asyncio.sleep(4)
 
-            # Wait a bit for dynamic content
-            await asyncio.sleep(3)
-
-            # Try multiple possible selectors (the site is dynamic)
-            elements = await page.query_selector_all("code, .code, [data-code], button, .copy-btn, pre, span")
-            for el in elements:
-                text = (await el.inner_text()).strip().upper()
-                # Basic filter for code-looking strings
-                if 6 <= len(text) <= 20 and text.replace("-", "").isalnum():
-                    codes.add(text)
-
-            # Also try to get text content more aggressively
             content = await page.content()
-            import re
             found = re.findall(r'\b[A-Z0-9]{6,20}\b', content.upper())
+            
+            ignore = {"WHERE", "WINDS", "MEET", "CODES", "ACTIVE", "UNUSED", "EXPIRED", "REDEEM", "STATUS"}
             for c in found:
-                if c not in ["WHERE", "WINDS", "MEET", "CODES", "ACTIVE", "UNUSED"]:
+                if c not in ignore:
                     codes.add(c)
 
             await browser.close()
@@ -108,7 +110,6 @@ async def scrape_codes():
 
 
 async def post_new_codes(new_codes: list[str]):
-    """Post new codes to all configured guilds"""
     if not new_codes:
         return
 
@@ -123,12 +124,12 @@ async def post_new_codes(new_codes: list[str]):
                     f"## ✅ New Redeem Code\n`{code}`",
                     view=CodeView(code)
                 )
-                await asyncio.sleep(1.2)  # avoid rate limits
+                await asyncio.sleep(1.3)
             except Exception as e:
                 print(f"Failed to post in {guild.name}: {e}")
 
 
-@tasks.loop(minutes=45)  # check every 45 minutes
+@tasks.loop(minutes=45)
 async def auto_scrape_task():
     print("[Auto Scraper] Checking for new codes...")
     scraped = await scrape_codes()
@@ -146,7 +147,7 @@ async def auto_scrape_task():
     conn.commit()
 
     if new_codes:
-        print(f"[Auto Scraper] Found {len(new_codes)} new codes: {new_codes}")
+        print(f"[Auto Scraper] Found {len(new_codes)} new codes → {new_codes}")
         await post_new_codes(new_codes)
     else:
         print("[Auto Scraper] No new codes found.")
@@ -157,15 +158,21 @@ async def before_scrape():
     await bot.wait_until_ready()
 
 
-# ====================== COMMANDS ======================
+# ====================== EVENTS & COMMANDS ======================
 
 @bot.event
 async def on_ready():
-    bot.add_view(CodeView("persistent"))  # for persistence (optional improvement possible)
-    await bot.tree.sync()
+    print(f"Logged in as {bot.user}")
+
+    try:
+        synced = await bot.tree.sync()
+        print(f"Synced {len(synced)} command(s)")
+    except Exception as e:
+        print(f"Failed to sync commands: {e}")
+
     if not auto_scrape_task.is_running():
         auto_scrape_task.start()
-    print(f"Logged in as {bot.user}")
+        print("Auto scraper started")
 
 
 @bot.tree.command(description="Add one or more codes manually")
@@ -203,6 +210,32 @@ async def addcode(interaction: discord.Interaction, codes: str):
     await interaction.response.send_message(f"✅ Added {len(added)} code(s).", ephemeral=True)
 
 
+@bot.tree.command(description="Force scrape for new codes")
+@checks.has_permissions(administrator=True)
+async def scrapenow(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
+    
+    scraped = await scrape_codes()
+    new_codes = []
+
+    for code in scraped:
+        cursor.execute("SELECT code FROM codes WHERE code=?", (code,))
+        if cursor.fetchone() is None:
+            cursor.execute(
+                "INSERT INTO codes VALUES (?, ?, ?)",
+                (code, "ManualScrape", datetime.now().isoformat())
+            )
+            new_codes.append(code)
+
+    conn.commit()
+
+    if new_codes:
+        await post_new_codes(new_codes)
+        await interaction.followup.send(f"✅ Found and posted **{len(new_codes)}** new codes.", ephemeral=True)
+    else:
+        await interaction.followup.send("No new codes found.", ephemeral=True)
+
+
 @bot.tree.command()
 async def allcodes(interaction: discord.Interaction):
     cursor.execute("SELECT code FROM codes ORDER BY added_at DESC")
@@ -237,10 +270,11 @@ async def redeemstatus(interaction: discord.Interaction, code: str):
     cursor.execute("SELECT code FROM codes WHERE code=?", (code,))
     if not cursor.fetchone():
         return await interaction.response.send_message("Code not found.", ephemeral=True)
+    
     cursor.execute("SELECT username FROM redeemed WHERE code=?", (code,))
-    u = [x[0] for x in cursor.fetchall()]
+    users = [x[0] for x in cursor.fetchall()]
     await interaction.response.send_message(
-        f"{code} has no redeemers yet." if not u else f"**{code} redeemed by:**\n```\n" + "\n".join(u) + "\n```",
+        f"`{code}` has no redeemers yet." if not users else f"**{code} redeemed by:**\n```\n" + "\n".join(users) + "\n```",
         ephemeral=True
     )
 
@@ -248,40 +282,15 @@ async def redeemstatus(interaction: discord.Interaction, code: str):
 @bot.tree.command()
 async def mymissing(interaction: discord.Interaction):
     cursor.execute("SELECT code FROM codes")
-    allc = {r[0] for r in cursor.fetchall()}
+    all_codes = {r[0] for r in cursor.fetchall()}
     cursor.execute("SELECT code FROM redeemed WHERE user_id=?", (str(interaction.user.id),))
-    red = {r[0] for r in cursor.fetchall()}
-    miss = sorted(allc - red)
+    redeemed = {r[0] for r in cursor.fetchall()}
+    missing = sorted(all_codes - redeemed)
+    
     await interaction.response.send_message(
-        "🎉 You redeemed everything!" if not miss else "Missing codes:\n```\n" + "\n".join(miss) + "\n```",
+        "🎉 You redeemed everything!" if not missing else "Missing codes:\n```\n" + "\n".join(missing) + "\n```",
         ephemeral=True
     )
-
-
-# Optional: force scrape command
-@bot.tree.command(description="Force scrape for new codes (Admin only)")
-@checks.has_permissions(administrator=True)
-async def scrapenow(interaction: discord.Interaction):
-    await interaction.response.defer(ephemeral=True)
-    scraped = await scrape_codes()
-    
-    new_codes = []
-    for code in scraped:
-        cursor.execute("SELECT code FROM codes WHERE code=?", (code,))
-        if cursor.fetchone() is None:
-            cursor.execute(
-                "INSERT INTO codes VALUES (?, ?, ?)",
-                (code, "ManualScrape", datetime.now().isoformat())
-            )
-            new_codes.append(code)
-    
-    conn.commit()
-    
-    if new_codes:
-        await post_new_codes(new_codes)
-        await interaction.followup.send(f"✅ Found and posted **{len(new_codes)}** new codes.", ephemeral=True)
-    else:
-        await interaction.followup.send("No new codes found.", ephemeral=True)
 
 
 bot.run(TOKEN)
