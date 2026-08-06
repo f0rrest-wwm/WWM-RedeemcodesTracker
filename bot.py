@@ -7,7 +7,6 @@ from dotenv import load_dotenv
 import os
 from datetime import datetime
 import asyncio
-import re
 import httpx
 
 load_dotenv()
@@ -63,15 +62,9 @@ class CodeView(discord.ui.View):
                 (self.code, str(interaction.user.id), interaction.user.name, datetime.now().isoformat())
             )
             conn.commit()
-            await interaction.response.send_message(
-                f"✅ You redeemed `{self.code}`",
-                ephemeral=True
-            )
+            await interaction.response.send_message(f"✅ You redeemed `{self.code}`", ephemeral=True)
         except sqlite3.IntegrityError:
-            await interaction.response.send_message(
-                "⚠️ You already redeemed this code.",
-                ephemeral=True
-            )
+            await interaction.response.send_message("⚠️ You already redeemed this code.", ephemeral=True)
 
     async def status_callback(self, interaction: discord.Interaction):
         cursor.execute("SELECT username FROM redeemed WHERE code=?", (self.code,))
@@ -121,7 +114,7 @@ def create_code_embed(code: str, code_date: str = None, added_by: str = "Auto"):
 
     embed = discord.Embed(
         description=f"### `{code}`",
-        color=0x57F287  # Discord green
+        color=0x57F287
     )
 
     if code_date:
@@ -133,29 +126,35 @@ def create_code_embed(code: str, code_date: str = None, added_by: str = "Auto"):
     return embed
 
 
-# ====================== SCRAPER ======================
+def format_date(iso_date: str) -> str:
+    """Convert ISO date to readable format like 8/04"""
+    try:
+        dt = datetime.fromisoformat(iso_date.replace("Z", "+00:00"))
+        return f"{dt.month}/{dt.day:02d}"
+    except:
+        return None
+
+
+# ====================== SCRAPER (Using official API) ======================
 
 async def scrape_codes():
+    """Fetch active codes from the official API"""
     results = []
     try:
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
-            headers = {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-            }
-            response = await client.get("https://codes.yar.gg/", headers=headers)
-            text = response.text
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.get("https://codes.yar.gg/api/codes")
+            data = response.json()
 
-            matches = re.findall(r'([A-Z0-9]{8,12}).{0,80}?((?:8|7|6)/\d{2})', text.upper())
+            active_codes = data.get("active", [])
 
-            seen = set()
-            for code, date in matches:
-                if code in seen:
-                    continue
-                if any(c.isdigit() for c in code) and any(c.isalpha() for c in code):
-                    results.append((code, date))
-                    seen.add(code)
+            for item in active_codes:
+                code = item.get("code")
+                added_at = item.get("addedAt")
+                if code:
+                    code_date = format_date(added_at) if added_at else None
+                    results.append((code.upper(), code_date, added_at))
 
-            print(f"[Scraper] Found {len(results)} codes")
+            print(f"[Scraper] Found {len(results)} active codes from API")
 
     except Exception as e:
         print(f"[Scraper Error] {e}")
@@ -164,18 +163,16 @@ async def scrape_codes():
 
 
 def sort_key(item):
-    code, date = item
-    try:
-        month, day = date.split("/")
-        return (int(month), int(day))
-    except:
-        return (99, 99)
+    """Sort by original addedAt date (oldest first)"""
+    code, code_date, added_at = item
+    return added_at or "9999"
 
 
 async def post_new_codes(new_codes: list, added_by: str = "Auto"):
     if not new_codes:
         return
 
+    # Sort oldest → newest
     new_codes = sorted(new_codes, key=sort_key)
 
     for guild in bot.guilds:
@@ -183,7 +180,7 @@ async def post_new_codes(new_codes: list, added_by: str = "Auto"):
         if not channel:
             continue
 
-        for code, code_date in new_codes:
+        for code, code_date, _ in new_codes:
             try:
                 embed = create_code_embed(code, code_date, added_by)
                 await channel.send(embed=embed, view=CodeView(code))
@@ -198,14 +195,14 @@ async def auto_scrape_task():
     scraped = await scrape_codes()
     
     new_codes = []
-    for code, code_date in scraped:
+    for code, code_date, added_at in scraped:
         cursor.execute("SELECT code FROM codes WHERE code=?", (code,))
         if cursor.fetchone() is None:
             cursor.execute(
                 "INSERT INTO codes VALUES (?, ?, ?, ?)",
                 (code, "Auto", datetime.now().isoformat(), code_date)
             )
-            new_codes.append((code, code_date))
+            new_codes.append((code, code_date, added_at))
     
     conn.commit()
 
@@ -282,14 +279,14 @@ async def scrapenow(interaction: discord.Interaction):
     scraped = await scrape_codes()
     new_codes = []
 
-    for code, code_date in scraped:
+    for code, code_date, added_at in scraped:
         cursor.execute("SELECT code FROM codes WHERE code=?", (code,))
         if cursor.fetchone() is None:
             cursor.execute(
                 "INSERT INTO codes VALUES (?, ?, ?, ?)",
                 (code, "Manual", datetime.now().isoformat(), code_date)
             )
-            new_codes.append((code, code_date))
+            new_codes.append((code, code_date, added_at))
 
     conn.commit()
 
