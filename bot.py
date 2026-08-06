@@ -98,6 +98,93 @@ class SetupView(discord.ui.View):
         )
 
 
+class AllCodesView(discord.ui.View):
+    def __init__(self, codes: list, per_page: int = 15):
+        super().__init__(timeout=120)
+        self.codes = codes
+        self.per_page = per_page
+        self.current_page = 0
+        self.total_pages = max(1, (len(codes) + per_page - 1) // per_page)
+        self.update_buttons()
+
+    def update_buttons(self):
+        self.previous_button.disabled = self.current_page == 0
+        self.next_button.disabled = self.current_page >= self.total_pages - 1
+
+    def get_embed(self):
+        start = self.current_page * self.per_page
+        end = start + self.per_page
+        page_codes = self.codes[start:end]
+
+        lines = []
+        for code, date in page_codes:
+            if date:
+                lines.append(f"`{code}`  ·  {date}")
+            else:
+                lines.append(f"`{code}`")
+
+        embed = discord.Embed(
+            title="Recent Codes",
+            description="\n".join(lines) if lines else "No codes on this page.",
+            color=0x5865F2
+        )
+        embed.set_footer(text=f"Page {self.current_page + 1}/{self.total_pages}  •  {len(self.codes)} total codes")
+        return embed
+
+    @discord.ui.button(label="Previous", style=discord.ButtonStyle.grey, emoji="⬅️")
+    async def previous_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.current_page -= 1
+        self.update_buttons()
+        await interaction.response.edit_message(embed=self.get_embed(), view=self)
+
+    @discord.ui.button(label="Next", style=discord.ButtonStyle.grey, emoji="➡️")
+    async def next_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.current_page += 1
+        self.update_buttons()
+        await interaction.response.edit_message(embed=self.get_embed(), view=self)
+
+
+class MissingCodesView(discord.ui.View):
+    def __init__(self, codes: list, per_page: int = 15):
+        super().__init__(timeout=120)
+        self.codes = codes
+        self.per_page = per_page
+        self.current_page = 0
+        self.total_pages = max(1, (len(codes) + per_page - 1) // per_page)
+        self.update_buttons()
+
+    def update_buttons(self):
+        self.previous_button.disabled = self.current_page == 0
+        self.next_button.disabled = self.current_page >= self.total_pages - 1
+
+    def get_embed(self):
+        start = self.current_page * self.per_page
+        end = start + self.per_page
+        page_codes = self.codes[start:end]
+
+        text = "\n".join(f"`{code}`" for code in page_codes)
+
+        embed = discord.Embed(
+            title="Missing Codes",
+            description=text if text else "No codes on this page.",
+            color=0xFEE75C
+        )
+        embed.set_footer(text=f"Page {self.current_page + 1}/{self.total_pages}  •  {len(self.codes)} remaining")
+        return embed
+
+    @discord.ui.button(label="Previous", style=discord.ButtonStyle.grey, emoji="⬅️")
+    async def previous_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.current_page -= 1
+        self.update_buttons()
+        await interaction.response.edit_message(embed=self.get_embed(), view=self)
+
+    @discord.ui.button(label="Next", style=discord.ButtonStyle.grey, emoji="➡️")
+    async def next_button(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.current_page += 1
+        self.update_buttons()
+        await interaction.response.edit_message(embed=self.get_embed(), view=self)
+
+
 def get_channel(guild):
     cursor.execute("SELECT channel_id FROM guild_settings WHERE guild_id=?", (str(guild.id),))
     r = cursor.fetchone()
@@ -127,7 +214,6 @@ def create_code_embed(code: str, code_date: str = None, added_by: str = "Auto"):
 
 
 def format_date(iso_date: str) -> str:
-    """Convert ISO date to readable format like 8/04"""
     try:
         dt = datetime.fromisoformat(iso_date.replace("Z", "+00:00"))
         return f"{dt.month}/{dt.day:02d}"
@@ -135,10 +221,9 @@ def format_date(iso_date: str) -> str:
         return None
 
 
-# ====================== SCRAPER (Using official API) ======================
+# ====================== SCRAPER ======================
 
 async def scrape_codes():
-    """Fetch active codes from the official API"""
     results = []
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
@@ -163,7 +248,6 @@ async def scrape_codes():
 
 
 def sort_key(item):
-    """Sort by original addedAt date (oldest first)"""
     code, code_date, added_at = item
     return added_at or "9999"
 
@@ -172,7 +256,6 @@ async def post_new_codes(new_codes: list, added_by: str = "Auto"):
     if not new_codes:
         return
 
-    # Sort oldest → newest
     new_codes = sorted(new_codes, key=sort_key)
 
     for guild in bot.guilds:
@@ -297,31 +380,19 @@ async def scrapenow(interaction: discord.Interaction):
         await interaction.followup.send("No new codes found.", ephemeral=True)
 
 
-@bot.tree.command(description="Show recent codes")
+@bot.tree.command(description="Show all codes (paginated)")
 async def allcodes(interaction: discord.Interaction):
-    cursor.execute("SELECT code, code_date FROM codes ORDER BY added_at DESC LIMIT 25")
+    cursor.execute("SELECT code, code_date FROM codes ORDER BY added_at DESC")
     rows = cursor.fetchall()
     
     if not rows:
         return await interaction.response.send_message("No codes found.", ephemeral=True)
 
-    lines = []
-    for code, date in rows:
-        if date:
-            lines.append(f"`{code}`  ·  {date}")
-        else:
-            lines.append(f"`{code}`")
-
-    embed = discord.Embed(
-        title="Recent Codes",
-        description="\n".join(lines),
-        color=0x5865F2
-    )
-    embed.set_footer(text=f"{len(rows)} codes shown")
-    await interaction.response.send_message(embed=embed, ephemeral=True)
+    view = AllCodesView(rows, per_page=15)
+    await interaction.response.send_message(embed=view.get_embed(), view=view, ephemeral=True)
 
 
-@bot.tree.command(description="Codes you still need")
+@bot.tree.command(description="Codes you still need (paginated)")
 async def mymissing(interaction: discord.Interaction):
     cursor.execute("SELECT code FROM codes")
     all_codes = {r[0] for r in cursor.fetchall()}
@@ -335,19 +406,10 @@ async def mymissing(interaction: discord.Interaction):
             description="You have redeemed every available code.",
             color=0x57F287
         )
-    else:
-        display = missing[:25]
-        text = "\n".join(f"`{code}`" for code in display)
-        extra = f"\n\n*+ {len(missing) - 25} more*" if len(missing) > 25 else ""
-        
-        embed = discord.Embed(
-            title="Missing Codes",
-            description=text + extra,
-            color=0xFEE75C
-        )
-        embed.set_footer(text=f"{len(missing)} remaining")
+        return await interaction.response.send_message(embed=embed, ephemeral=True)
 
-    await interaction.response.send_message(embed=embed, ephemeral=True)
+    view = MissingCodesView(missing, per_page=15)
+    await interaction.response.send_message(embed=view.get_embed(), view=view, ephemeral=True)
 
 
 @bot.tree.command(description="Your stats")
@@ -377,7 +439,7 @@ async def help(interaction: discord.Interaction):
         name="Commands",
         value=(
             "`/mymissing` — Codes you still need\n"
-            "`/allcodes` — Recent codes\n"
+            "`/allcodes` — All codes (paginated)\n"
             "`/stats` — Your progress\n"
             "`/help` — This message"
         ),
