@@ -85,24 +85,35 @@ def get_channel(guild):
 # ====================== SCRAPER ======================
 
 async def scrape_codes():
-    """Scrape active codes from codes.yar.gg"""
+    """Improved scraper for codes.yar.gg"""
     codes = set()
     try:
         async with async_playwright() as p:
             browser = await p.chromium.launch(headless=True)
             page = await browser.new_page()
-            await page.goto("https://codes.yar.gg/", wait_until="networkidle", timeout=60000)
-            await asyncio.sleep(4)
-
-            content = await page.content()
-            found = re.findall(r'\b[A-Z0-9]{6,20}\b', content.upper())
             
-            ignore = {"WHERE", "WINDS", "MEET", "CODES", "ACTIVE", "UNUSED", "EXPIRED", "REDEEM", "STATUS"}
-            for c in found:
-                if c not in ignore:
-                    codes.add(c)
+            await page.goto("https://codes.yar.gg/", wait_until="networkidle", timeout=60000)
+            await asyncio.sleep(5)
+
+            text = await page.inner_text("body")
+
+            # Find code-like strings
+            found = re.findall(r'\b[A-Z0-9]{6,20}\b', text.upper())
+
+            ignore = {
+                "WHERE", "WINDS", "MEET", "CODES", "ACTIVE", "UNUSED", "EXPIRED",
+                "REDEEM", "STATUS", "CLICK", "COPY", "THIS", "CODE", "MOVE", "NEXT",
+                "PREVIOUS", "CONFIRMED", "ARCHIVED", "SUBMIT", "CANCEL", "CONTACT",
+                "TAP", "LEFT", "USED"
+            }
+
+            for code in found:
+                if code not in ignore and not code.isdigit():
+                    codes.add(code)
 
             await browser.close()
+            print(f"[Scraper] Found {len(codes)} potential codes")
+            
     except Exception as e:
         print(f"[Scraper Error] {e}")
     
