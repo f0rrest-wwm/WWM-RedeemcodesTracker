@@ -15,7 +15,15 @@ TOKEN = os.getenv("TOKEN")
 
 conn = sqlite3.connect("tracker.db")
 cursor = conn.cursor()
-cursor.execute("CREATE TABLE IF NOT EXISTS codes(code TEXT PRIMARY KEY, added_by TEXT, added_at TEXT)")
+
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS codes (
+    code TEXT PRIMARY KEY,
+    added_by TEXT,
+    added_at TEXT,
+    code_date TEXT
+)
+""")
 cursor.execute("CREATE TABLE IF NOT EXISTS redeemed(code TEXT, user_id TEXT, username TEXT, redeemed_at TEXT, UNIQUE(code, user_id))")
 cursor.execute("CREATE TABLE IF NOT EXISTS guild_settings(guild_id TEXT PRIMARY KEY, channel_id TEXT)")
 conn.commit()
@@ -32,11 +40,13 @@ class CodeView(discord.ui.View):
         redeem_btn = discord.ui.Button(
             label="Redeem",
             style=discord.ButtonStyle.green,
+            emoji="✅",
             custom_id=f"redeem:{code}"
         )
         status_btn = discord.ui.Button(
-            label="Status",
-            style=discord.ButtonStyle.blurple,
+            label="Redeemed by",
+            style=discord.ButtonStyle.grey,
+            emoji="👥",
             custom_id=f"status:{code}"
         )
 
@@ -53,25 +63,44 @@ class CodeView(discord.ui.View):
                 (self.code, str(interaction.user.id), interaction.user.name, datetime.now().isoformat())
             )
             conn.commit()
-            await interaction.response.send_message(f"✅ You redeemed `{self.code}`", ephemeral=True)
+            await interaction.response.send_message(
+                f"✅ You redeemed `{self.code}`",
+                ephemeral=True
+            )
         except sqlite3.IntegrityError:
-            await interaction.response.send_message("⚠️ You already redeemed this code.", ephemeral=True)
+            await interaction.response.send_message(
+                "⚠️ You already redeemed this code.",
+                ephemeral=True
+            )
 
     async def status_callback(self, interaction: discord.Interaction):
         cursor.execute("SELECT username FROM redeemed WHERE code=?", (self.code,))
         users = [r[0] for r in cursor.fetchall()]
-        txt = "Nobody redeemed this yet." if not users else "\n".join(users)
-        await interaction.response.send_message(f"**{self.code}**\n```\n{txt}\n```", ephemeral=True)
+
+        if not users:
+            description = "*No one has redeemed this code yet.*"
+        else:
+            description = "\n".join(f"• **{user}**" for user in users[:25])
+            if len(users) > 25:
+                description += f"\n\n*...and {len(users)-25} more*"
+
+        embed = discord.Embed(
+            title=f"Redeemed by — `{self.code}`",
+            description=description,
+            color=0x5865F2
+        )
+        embed.set_footer(text=f"{len(users)} total")
+        await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
 class SetupView(discord.ui.View):
-    @discord.ui.select(cls=discord.ui.ChannelSelect, channel_types=[discord.ChannelType.text], placeholder="Select code channel")
+    @discord.ui.select(cls=discord.ui.ChannelSelect, channel_types=[discord.ChannelType.text], placeholder="Select codes channel...")
     async def pick(self, interaction: discord.Interaction, select: discord.ui.Select):
         ch = select.values[0]
         cursor.execute("INSERT OR REPLACE INTO guild_settings VALUES(?,?)", (str(interaction.guild.id), str(ch.id)))
         conn.commit()
         await interaction.response.edit_message(
-            content=f"✅ **Setup Complete!**\n\nRedeem codes will now be posted in {ch.mention}.\n\nYou can now use **/addcode**.",
+            content=f"✅ Setup complete. Codes will be posted in {ch.mention}.",
             view=None
         )
 
@@ -82,57 +111,83 @@ def get_channel(guild):
     return guild.get_channel(int(r[0])) if r else None
 
 
+def get_redeem_count(code: str) -> int:
+    cursor.execute("SELECT COUNT(*) FROM redeemed WHERE code=?", (code,))
+    return cursor.fetchone()[0]
+
+
+def create_code_embed(code: str, code_date: str = None, added_by: str = "Auto"):
+    redeem_count = get_redeem_count(code)
+
+    embed = discord.Embed(
+        description=f"### `{code}`",
+        color=0x57F287  # Discord green
+    )
+
+    if code_date:
+        embed.add_field(name="Date", value=f"`{code_date}`", inline=True)
+    
+    embed.add_field(name="Redeemed", value=f"`{redeem_count}`", inline=True)
+    embed.set_footer(text=f"Added by {added_by}")
+    
+    return embed
+
+
 # ====================== SCRAPER ======================
 
 async def scrape_codes():
-    """Scrape only Active codes from codes.yar.gg"""
-    codes = set()
+    results = []
     try:
         async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
             headers = {
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
             }
             response = await client.get("https://codes.yar.gg/", headers=headers)
-            text = response.text.upper()
+            text = response.text
 
-            # Try to catch codes near dates (Active section)
-            matches = re.findall(r'([A-Z0-9]{8,12}).{0,50}?(?:8/\d{2}|7/\d{2}|6/\d{2})', text)
+            matches = re.findall(r'([A-Z0-9]{8,12}).{0,80}?((?:8|7|6)/\d{2})', text.upper())
 
-            for code in matches:
+            seen = set()
+            for code, date in matches:
+                if code in seen:
+                    continue
                 if any(c.isdigit() for c in code) and any(c.isalpha() for c in code):
-                    codes.add(code)
+                    results.append((code, date))
+                    seen.add(code)
 
-            # Fallback cleaner filter
-            found = re.findall(r'\b[A-Z0-9]{9,12}\b', text)
-            for code in found:
-                if any(c.isdigit() for c in code) and any(c.isalpha() for c in code):
-                    if not any(bad in code for bad in ["CODE", "ACTIVE", "UNUSED", "EXPIRED", "STATUS"]):
-                        codes.add(code)
-
-            print(f"[Scraper] Found {len(codes)} active codes")
+            print(f"[Scraper] Found {len(results)} codes")
 
     except Exception as e:
         print(f"[Scraper Error] {e}")
 
-    return list(codes)
+    return results
 
 
-async def post_new_codes(new_codes: list[str]):
+def sort_key(item):
+    code, date = item
+    try:
+        month, day = date.split("/")
+        return (int(month), int(day))
+    except:
+        return (99, 99)
+
+
+async def post_new_codes(new_codes: list, added_by: str = "Auto"):
     if not new_codes:
         return
+
+    new_codes = sorted(new_codes, key=sort_key)
 
     for guild in bot.guilds:
         channel = get_channel(guild)
         if not channel:
             continue
 
-        for code in new_codes:
+        for code, code_date in new_codes:
             try:
-                await channel.send(
-                    f"## ✅ New Redeem Code\n`{code}`",
-                    view=CodeView(code)
-                )
-                await asyncio.sleep(1.3)
+                embed = create_code_embed(code, code_date, added_by)
+                await channel.send(embed=embed, view=CodeView(code))
+                await asyncio.sleep(1.4)
             except Exception as e:
                 print(f"Failed to post in {guild.name}: {e}")
 
@@ -143,19 +198,19 @@ async def auto_scrape_task():
     scraped = await scrape_codes()
     
     new_codes = []
-    for code in scraped:
+    for code, code_date in scraped:
         cursor.execute("SELECT code FROM codes WHERE code=?", (code,))
         if cursor.fetchone() is None:
             cursor.execute(
-                "INSERT INTO codes VALUES (?, ?, ?)",
-                (code, "AutoScraper", datetime.now().isoformat())
+                "INSERT INTO codes VALUES (?, ?, ?, ?)",
+                (code, "Auto", datetime.now().isoformat(), code_date)
             )
-            new_codes.append(code)
+            new_codes.append((code, code_date))
     
     conn.commit()
 
     if new_codes:
-        print(f"[Auto Scraper] Found {len(new_codes)} new codes → {new_codes}")
+        print(f"[Auto Scraper] Found {len(new_codes)} new codes")
         await post_new_codes(new_codes)
     else:
         print("[Auto Scraper] No new codes found.")
@@ -176,25 +231,25 @@ async def on_ready():
         synced = await bot.tree.sync()
         print(f"Synced {len(synced)} command(s)")
     except Exception as e:
-        print(f"Failed to sync commands: {e}")
+        print(f"Failed to sync: {e}")
 
     if not auto_scrape_task.is_running():
         auto_scrape_task.start()
         print("Auto scraper started")
 
 
-@bot.tree.command(description="Add one or more codes manually")
+@bot.tree.command(description="Add codes manually")
 @checks.has_permissions(manage_guild=True)
 async def addcode(interaction: discord.Interaction, codes: str):
     channel = get_channel(interaction.guild)
 
     if channel is None:
         if not interaction.user.guild_permissions.administrator:
-            await interaction.response.send_message("⚠️ An administrator must configure the bot first.", ephemeral=True)
+            await interaction.response.send_message("⚠️ An admin must setup the bot first.", ephemeral=True)
             return
 
         await interaction.response.send_message(
-            "🎯 **First-time setup!**\n\nPlease choose the channel where redeem codes should be posted.",
+            "Select the channel where codes should be posted:",
             view=SetupView(),
             ephemeral=True
         )
@@ -207,18 +262,19 @@ async def addcode(interaction: discord.Interaction, codes: str):
             continue
 
         cursor.execute(
-            "INSERT INTO codes VALUES (?, ?, ?)",
-            (code, interaction.user.name, datetime.now().isoformat())
+            "INSERT INTO codes VALUES (?, ?, ?, ?)",
+            (code, interaction.user.name, datetime.now().isoformat(), None)
         )
         conn.commit()
 
-        await channel.send(f"## ✅ New Redeem Code\n`{code}`", view=CodeView(code))
+        embed = create_code_embed(code, None, interaction.user.name)
+        await channel.send(embed=embed, view=CodeView(code))
         added.append(code)
 
-    await interaction.response.send_message(f"✅ Added {len(added)} code(s).", ephemeral=True)
+    await interaction.response.send_message(f"Added **{len(added)}** code(s).", ephemeral=True)
 
 
-@bot.tree.command(description="Force scrape for new codes")
+@bot.tree.command(description="Force check for new codes")
 @checks.has_permissions(administrator=True)
 async def scrapenow(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
@@ -226,37 +282,112 @@ async def scrapenow(interaction: discord.Interaction):
     scraped = await scrape_codes()
     new_codes = []
 
-    for code in scraped:
+    for code, code_date in scraped:
         cursor.execute("SELECT code FROM codes WHERE code=?", (code,))
         if cursor.fetchone() is None:
             cursor.execute(
-                "INSERT INTO codes VALUES (?, ?, ?)",
-                (code, "ManualScrape", datetime.now().isoformat())
+                "INSERT INTO codes VALUES (?, ?, ?, ?)",
+                (code, "Manual", datetime.now().isoformat(), code_date)
             )
-            new_codes.append(code)
+            new_codes.append((code, code_date))
 
     conn.commit()
 
     if new_codes:
-        await post_new_codes(new_codes)
-        await interaction.followup.send(f"✅ Found and posted **{len(new_codes)}** new codes.", ephemeral=True)
+        await post_new_codes(new_codes, "Manual")
+        await interaction.followup.send(f"Found and posted **{len(new_codes)}** new codes.", ephemeral=True)
     else:
         await interaction.followup.send("No new codes found.", ephemeral=True)
 
 
-@bot.tree.command()
+@bot.tree.command(description="Show recent codes")
 async def allcodes(interaction: discord.Interaction):
-    cursor.execute("SELECT code FROM codes ORDER BY added_at DESC LIMIT 40")
+    cursor.execute("SELECT code, code_date FROM codes ORDER BY added_at DESC LIMIT 25")
     rows = cursor.fetchall()
     
     if not rows:
         return await interaction.response.send_message("No codes found.", ephemeral=True)
 
-    codes_text = "\n".join(r[0] for r in rows)
-    await interaction.response.send_message(
-        f"**Latest codes (showing up to 40):**\n```\n{codes_text}\n```",
-        ephemeral=True
+    lines = []
+    for code, date in rows:
+        if date:
+            lines.append(f"`{code}`  ·  {date}")
+        else:
+            lines.append(f"`{code}`")
+
+    embed = discord.Embed(
+        title="Recent Codes",
+        description="\n".join(lines),
+        color=0x5865F2
     )
+    embed.set_footer(text=f"{len(rows)} codes shown")
+    await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+@bot.tree.command(description="Codes you still need")
+async def mymissing(interaction: discord.Interaction):
+    cursor.execute("SELECT code FROM codes")
+    all_codes = {r[0] for r in cursor.fetchall()}
+    cursor.execute("SELECT code FROM redeemed WHERE user_id=?", (str(interaction.user.id),))
+    redeemed = {r[0] for r in cursor.fetchall()}
+    missing = sorted(all_codes - redeemed)
+    
+    if not missing:
+        embed = discord.Embed(
+            title="All Caught Up",
+            description="You have redeemed every available code.",
+            color=0x57F287
+        )
+    else:
+        display = missing[:25]
+        text = "\n".join(f"`{code}`" for code in display)
+        extra = f"\n\n*+ {len(missing) - 25} more*" if len(missing) > 25 else ""
+        
+        embed = discord.Embed(
+            title="Missing Codes",
+            description=text + extra,
+            color=0xFEE75C
+        )
+        embed.set_footer(text=f"{len(missing)} remaining")
+
+    await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+@bot.tree.command(description="Your stats")
+async def stats(interaction: discord.Interaction):
+    cursor.execute("SELECT COUNT(*) FROM codes")
+    total = cursor.fetchone()[0]
+
+    cursor.execute("SELECT COUNT(*) FROM redeemed WHERE user_id=?", (str(interaction.user.id),))
+    redeemed = cursor.fetchone()[0]
+
+    embed = discord.Embed(title="Your Stats", color=0xEB459E)
+    embed.add_field(name="Total Codes", value=str(total), inline=True)
+    embed.add_field(name="Redeemed", value=str(redeemed), inline=True)
+    embed.add_field(name="Remaining", value=str(total - redeemed), inline=True)
+    
+    await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+@bot.tree.command(description="Help")
+async def help(interaction: discord.Interaction):
+    embed = discord.Embed(
+        title="Codes Bot",
+        description="Track Where Winds Meet redeem codes.",
+        color=0x5865F2
+    )
+    embed.add_field(
+        name="Commands",
+        value=(
+            "`/mymissing` — Codes you still need\n"
+            "`/allcodes` — Recent codes\n"
+            "`/stats` — Your progress\n"
+            "`/help` — This message"
+        ),
+        inline=False
+    )
+    embed.set_footer(text="Codes update automatically every 45 minutes")
+    await interaction.response.send_message(embed=embed, ephemeral=True)
 
 
 @bot.tree.command()
@@ -276,42 +407,6 @@ async def deleteallcodes(interaction: discord.Interaction):
     cursor.execute("DELETE FROM redeemed")
     conn.commit()
     await interaction.response.send_message("All codes deleted.", ephemeral=True)
-
-
-@bot.tree.command()
-async def redeemstatus(interaction: discord.Interaction, code: str):
-    code = code.upper()
-    cursor.execute("SELECT code FROM codes WHERE code=?", (code,))
-    if not cursor.fetchone():
-        return await interaction.response.send_message("Code not found.", ephemeral=True)
-    
-    cursor.execute("SELECT username FROM redeemed WHERE code=?", (code,))
-    users = [x[0] for x in cursor.fetchall()]
-    await interaction.response.send_message(
-        f"`{code}` has no redeemers yet." if not users else f"**{code} redeemed by:**\n```\n" + "\n".join(users) + "\n```",
-        ephemeral=True
-    )
-
-
-@bot.tree.command()
-async def mymissing(interaction: discord.Interaction):
-    cursor.execute("SELECT code FROM codes")
-    all_codes = {r[0] for r in cursor.fetchall()}
-    cursor.execute("SELECT code FROM redeemed WHERE user_id=?", (str(interaction.user.id),))
-    redeemed = {r[0] for r in cursor.fetchall()}
-    missing = sorted(all_codes - redeemed)
-    
-    if not missing:
-        await interaction.response.send_message("🎉 You redeemed everything!", ephemeral=True)
-    else:
-        # Limit output to avoid 2000 character limit
-        display = missing[:40]
-        text = "\n".join(display)
-        extra = f"\n...and {len(missing) - 40} more" if len(missing) > 40 else ""
-        await interaction.response.send_message(
-            f"**Missing codes:**\n```\n{text}{extra}\n```",
-            ephemeral=True
-        )
 
 
 bot.run(TOKEN)
