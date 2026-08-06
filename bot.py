@@ -6,9 +6,9 @@ import sqlite3
 from dotenv import load_dotenv
 import os
 from datetime import datetime
-from playwright.async_api import async_playwright
 import asyncio
 import re
+import httpx
 
 load_dotenv()
 TOKEN = os.getenv("TOKEN")
@@ -85,38 +85,34 @@ def get_channel(guild):
 # ====================== SCRAPER ======================
 
 async def scrape_codes():
-    """Improved scraper for codes.yar.gg"""
+    """Lightweight scraper (no Playwright needed)"""
     codes = set()
     try:
-        async with async_playwright() as p:
-            browser = await p.chromium.launch(headless=True)
-            page = await browser.new_page()
-            
-            await page.goto("https://codes.yar.gg/", wait_until="networkidle", timeout=60000)
-            await asyncio.sleep(5)
+        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+            headers = {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            }
+            response = await client.get("https://codes.yar.gg/", headers=headers)
+            text = response.text.upper()
 
-            text = await page.inner_text("body")
-
-            # Find code-like strings
-            found = re.findall(r'\b[A-Z0-9]{6,20}\b', text.upper())
+            found = re.findall(r'\b[A-Z0-9]{6,20}\b', text)
 
             ignore = {
                 "WHERE", "WINDS", "MEET", "CODES", "ACTIVE", "UNUSED", "EXPIRED",
                 "REDEEM", "STATUS", "CLICK", "COPY", "THIS", "CODE", "MOVE", "NEXT",
                 "PREVIOUS", "CONFIRMED", "ARCHIVED", "SUBMIT", "CANCEL", "CONTACT",
-                "TAP", "LEFT", "USED"
+                "TAP", "LEFT", "USED", "NOT", "COPIED"
             }
 
             for code in found:
                 if code not in ignore and not code.isdigit():
                     codes.add(code)
 
-            await browser.close()
             print(f"[Scraper] Found {len(codes)} potential codes")
-            
+
     except Exception as e:
         print(f"[Scraper Error] {e}")
-    
+
     return list(codes)
 
 
