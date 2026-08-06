@@ -85,7 +85,7 @@ def get_channel(guild):
 # ====================== SCRAPER ======================
 
 async def scrape_codes():
-    """Lightweight scraper (no Playwright needed)"""
+    """Scrape only Active codes from codes.yar.gg"""
     codes = set()
     try:
         async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
@@ -95,20 +95,21 @@ async def scrape_codes():
             response = await client.get("https://codes.yar.gg/", headers=headers)
             text = response.text.upper()
 
-            found = re.findall(r'\b[A-Z0-9]{6,20}\b', text)
+            # Try to catch codes near dates (Active section)
+            matches = re.findall(r'([A-Z0-9]{8,12}).{0,50}?(?:8/\d{2}|7/\d{2}|6/\d{2})', text)
 
-            ignore = {
-                "WHERE", "WINDS", "MEET", "CODES", "ACTIVE", "UNUSED", "EXPIRED",
-                "REDEEM", "STATUS", "CLICK", "COPY", "THIS", "CODE", "MOVE", "NEXT",
-                "PREVIOUS", "CONFIRMED", "ARCHIVED", "SUBMIT", "CANCEL", "CONTACT",
-                "TAP", "LEFT", "USED", "NOT", "COPIED"
-            }
-
-            for code in found:
-                if code not in ignore and not code.isdigit():
+            for code in matches:
+                if any(c.isdigit() for c in code) and any(c.isalpha() for c in code):
                     codes.add(code)
 
-            print(f"[Scraper] Found {len(codes)} potential codes")
+            # Fallback cleaner filter
+            found = re.findall(r'\b[A-Z0-9]{9,12}\b', text)
+            for code in found:
+                if any(c.isdigit() for c in code) and any(c.isalpha() for c in code):
+                    if not any(bad in code for bad in ["CODE", "ACTIVE", "UNUSED", "EXPIRED", "STATUS"]):
+                        codes.add(code)
+
+            print(f"[Scraper] Found {len(codes)} active codes")
 
     except Exception as e:
         print(f"[Scraper Error] {e}")
@@ -245,11 +246,17 @@ async def scrapenow(interaction: discord.Interaction):
 
 @bot.tree.command()
 async def allcodes(interaction: discord.Interaction):
-    cursor.execute("SELECT code FROM codes ORDER BY added_at DESC")
+    cursor.execute("SELECT code FROM codes ORDER BY added_at DESC LIMIT 40")
     rows = cursor.fetchall()
+    
     if not rows:
         return await interaction.response.send_message("No codes found.", ephemeral=True)
-    await interaction.response.send_message("```\n" + "\n".join(r[0] for r in rows) + "\n```", ephemeral=True)
+
+    codes_text = "\n".join(r[0] for r in rows)
+    await interaction.response.send_message(
+        f"**Latest codes (showing up to 40):**\n```\n{codes_text}\n```",
+        ephemeral=True
+    )
 
 
 @bot.tree.command()
@@ -294,10 +301,17 @@ async def mymissing(interaction: discord.Interaction):
     redeemed = {r[0] for r in cursor.fetchall()}
     missing = sorted(all_codes - redeemed)
     
-    await interaction.response.send_message(
-        "🎉 You redeemed everything!" if not missing else "Missing codes:\n```\n" + "\n".join(missing) + "\n```",
-        ephemeral=True
-    )
+    if not missing:
+        await interaction.response.send_message("🎉 You redeemed everything!", ephemeral=True)
+    else:
+        # Limit output to avoid 2000 character limit
+        display = missing[:40]
+        text = "\n".join(display)
+        extra = f"\n...and {len(missing) - 40} more" if len(missing) > 40 else ""
+        await interaction.response.send_message(
+            f"**Missing codes:**\n```\n{text}{extra}\n```",
+            ephemeral=True
+        )
 
 
 bot.run(TOKEN)
