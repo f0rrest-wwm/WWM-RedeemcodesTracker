@@ -70,7 +70,7 @@ class AllCodesView(discord.ui.View):
         embed = discord.Embed(
             title="Recent Codes",
             description="\n".join(lines) if lines else "No codes on this page.",
-            color=0x2ECC71
+            color=0x27AE60
         )
         embed.set_footer(text=f"Page {self.current_page + 1}/{self.total_pages}  •  {len(self.codes)} total codes")
         return embed
@@ -96,22 +96,20 @@ def get_channel(guild):
 
 def create_code_embed(code: str, code_date: str = None, added_by: str = "Auto"):
     description = (
-        "```ansi\n"
-        "\u001b[1;33mNew Redeem Code:\u001b[0m\n"
-        "```\n"
+        "**New Redeem Code:**\n"
         f"```\n{code}\n```"
     )
 
     embed = discord.Embed(
         title="Where Codes Meet",
         description=description,
-        color=0x2ECC71
+        color=0x27AE60  # Deeper green
     )
 
     if code_date:
         embed.add_field(
             name="📅 Date",
-            value=f"```ansi\n\u001b[1;36m{code_date}\u001b[0m\n```",
+            value=f"`{code_date}`",
             inline=True
         )
 
@@ -304,7 +302,7 @@ async def help(interaction: discord.Interaction):
     embed = discord.Embed(
         title="Where Codes Meet",
         description="Automatically tracks and posts new Where Winds Meet redeem codes.",
-        color=0x2ECC71
+        color=0x27AE60
     )
     embed.add_field(
         name="Commands",
