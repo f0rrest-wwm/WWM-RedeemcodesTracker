@@ -95,14 +95,18 @@ def get_channel(guild):
 
 
 def create_code_embed(code: str, code_date: str = None, added_by: str = "Auto"):
-    embed = discord.Embed(
-        title="Where Codes Meet",
-        description=f"```\n{code}\n```",
-        color=0x2ECC71
+    description = (
+        "```ansi\n"
+        "\u001b[1;36mNew Redeem Code:\u001b[0m\n"
+        "```\n"
+        f"```\n{code}\n```"
     )
 
-    # Treasure Chest thumbnail
-    embed.set_thumbnail(url="https://icons.iconarchive.com/icons/pixelpress/pirates/128/Treasure-Chest-icon.png")
+    embed = discord.Embed(
+        title="Where Codes Meet",
+        description=description,
+        color=0x2ECC71
+    )
 
     if code_date:
         embed.add_field(
@@ -110,12 +114,6 @@ def create_code_embed(code: str, code_date: str = None, added_by: str = "Auto"):
             value=f"```ansi\n\u001b[1;36m{code_date}\u001b[0m\n```",
             inline=True
         )
-    
-    embed.add_field(
-        name="👤 Added by",
-        value=f"```ansi\n\u001b[1;33m{added_by}\u001b[0m\n```",
-        inline=True
-    )
 
     embed.set_footer(text="How to redeem: Go to Game Settings → Other → Exchange Code → Paste the code")
     
