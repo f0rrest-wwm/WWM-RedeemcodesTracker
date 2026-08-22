@@ -96,18 +96,26 @@ def get_channel(guild):
 
 def create_code_embed(code: str, code_date: str = None, added_by: str = "Auto"):
     embed = discord.Embed(
-        title="⚔ Where Winds Meet",
-        description=(
-            f"**New Redeem Code Available**\n\n"
-            f"```\n{code}\n```"
-        ),
+        title="Where Codes Meet",
+        description=f"```\n{code}\n```",
         color=0x2ECC71
     )
 
+    # Treasure Chest thumbnail
+    embed.set_thumbnail(url="https://icons.iconarchive.com/icons/pixelpress/pirates/128/Treasure-Chest-icon.png")
+
     if code_date:
-        embed.add_field(name="📅 Date", value=f"`{code_date}`", inline=True)
+        embed.add_field(
+            name="📅 Date",
+            value=f"```ansi\n\u001b[1;36m{code_date}\u001b[0m\n```",
+            inline=True
+        )
     
-    embed.add_field(name="👤 Added by", value=f"`{added_by}`", inline=True)
+    embed.add_field(
+        name="👤 Added by",
+        value=f"```ansi\n\u001b[1;33m{added_by}\u001b[0m\n```",
+        inline=True
+    )
 
     embed.set_footer(text="How to redeem: Go to Game Settings → Other → Exchange Code → Paste the code")
     
@@ -296,8 +304,8 @@ async def allcodes(interaction: discord.Interaction):
 @bot.tree.command(description="Help")
 async def help(interaction: discord.Interaction):
     embed = discord.Embed(
-        title="Where Winds Meet Codes Bot",
-        description="Automatically tracks and posts new redeem codes.",
+        title="Where Codes Meet",
+        description="Automatically tracks and posts new Where Winds Meet redeem codes.",
         color=0x2ECC71
     )
     embed.add_field(
