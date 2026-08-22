@@ -97,7 +97,7 @@ def get_channel(guild):
 def create_code_embed(code: str, code_date: str = None, added_by: str = "Auto"):
     description = (
         "```ansi\n"
-        "\u001b[1;36mNew Redeem Code:\u001b[0m\n"
+        "\u001b[1;33mNew Redeem Code:\u001b[0m\n"
         "```\n"
         f"```\n{code}\n```"
     )
