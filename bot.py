@@ -20,9 +20,17 @@ CREATE TABLE IF NOT EXISTS codes (
     code TEXT PRIMARY KEY,
     added_by TEXT,
     added_at TEXT,
-    code_date TEXT
+    code_date TEXT,
+    expires_at TEXT
 )
 """)
+
+# Add expires_at column if it doesn't exist (for existing databases)
+try:
+    cursor.execute("ALTER TABLE codes ADD COLUMN expires_at TEXT")
+except sqlite3.OperationalError:
+    pass  # column already exists
+
 cursor.execute("CREATE TABLE IF NOT EXISTS guild_settings(guild_id TEXT PRIMARY KEY, channel_id TEXT)")
 conn.commit()
 
@@ -61,11 +69,16 @@ class AllCodesView(discord.ui.View):
         page_codes = self.codes[start:end]
 
         lines = []
-        for code, date in page_codes:
+        for row in page_codes:
+            code = row[0]
+            date = row[1] if len(row) > 1 else None
+            expires = row[2] if len(row) > 2 else None
+            line = f"`{code}`"
             if date:
-                lines.append(f"`{code}`  ·  {date}")
-            else:
-                lines.append(f"`{code}`")
+                line += f"  ·  {date}"
+            if expires:
+                line += f"  ·  Exp: {expires}"
+            lines.append(line)
 
         embed = discord.Embed(
             title="Recent Codes",
@@ -94,7 +107,7 @@ def get_channel(guild):
     return guild.get_channel(int(r[0])) if r else None
 
 
-def create_code_embed(code: str, code_date: str = None, added_by: str = "Auto"):
+def create_code_embed(code: str, code_date: str = None, expires_at: str = None, added_by: str = "Auto"):
     description = (
         "**New Redeem Code:**\n"
         f"```\n{code}\n```"
@@ -110,6 +123,13 @@ def create_code_embed(code: str, code_date: str = None, added_by: str = "Auto"):
         embed.add_field(
             name="📅 Date",
             value=f"`{code_date}`",
+            inline=True
+        )
+
+    if expires_at:
+        embed.add_field(
+            name="⏳ Expires",
+            value=f"`{expires_at}`",
             inline=True
         )
 
@@ -154,9 +174,11 @@ async def scrape_codes():
                 for item in active_codes:
                     code = item.get("code")
                     added_at = item.get("addedAt")
+                    expires_at_raw = item.get("expiresAt")
                     if code:
                         code_date = format_date(added_at) if added_at else None
-                        results.append((code.upper(), code_date, added_at))
+                        expires_at = format_date(expires_at_raw) if expires_at_raw else None
+                        results.append((code.upper(), code_date, expires_at, added_at))
 
                 print(f"[Scraper] Found {len(results)} active codes from API")
                 return results
@@ -172,7 +194,7 @@ async def scrape_codes():
 
 
 def sort_key(item):
-    code, code_date, added_at = item
+    code, code_date, expires_at, added_at = item
     return added_at or "9999"
 
 
@@ -187,9 +209,9 @@ async def post_new_codes(new_codes: list, added_by: str = "Auto"):
         if not channel:
             continue
 
-        for code, code_date, _ in new_codes:
+        for code, code_date, expires_at, _ in new_codes:
             try:
-                embed = create_code_embed(code, code_date, added_by)
+                embed = create_code_embed(code, code_date, expires_at, added_by)
                 await channel.send(embed=embed)
                 await asyncio.sleep(1.4)
             except Exception as e:
@@ -202,14 +224,14 @@ async def auto_scrape_task():
     scraped = await scrape_codes()
     
     new_codes = []
-    for code, code_date, added_at in scraped:
+    for code, code_date, expires_at, added_at in scraped:
         cursor.execute("SELECT code FROM codes WHERE code=?", (code,))
         if cursor.fetchone() is None:
             cursor.execute(
-                "INSERT INTO codes VALUES (?, ?, ?, ?)",
-                (code, "Auto", datetime.now().isoformat(), code_date)
+                "INSERT INTO codes (code, added_by, added_at, code_date, expires_at) VALUES (?, ?, ?, ?, ?)",
+                (code, "Auto", datetime.now().isoformat(), code_date, expires_at)
             )
-            new_codes.append((code, code_date, added_at))
+            new_codes.append((code, code_date, expires_at, added_at))
     
     conn.commit()
 
@@ -266,12 +288,12 @@ async def addcode(interaction: discord.Interaction, codes: str):
             continue
 
         cursor.execute(
-            "INSERT INTO codes VALUES (?, ?, ?, ?)",
-            (code, interaction.user.name, datetime.now().isoformat(), None)
+            "INSERT INTO codes (code, added_by, added_at, code_date, expires_at) VALUES (?, ?, ?, ?, ?)",
+            (code, interaction.user.name, datetime.now().isoformat(), None, None)
         )
         conn.commit()
 
-        embed = create_code_embed(code, None, interaction.user.name)
+        embed = create_code_embed(code, None, None, interaction.user.name)
         await channel.send(embed=embed)
         added.append(code)
 
@@ -286,14 +308,14 @@ async def scrapenow(interaction: discord.Interaction):
     scraped = await scrape_codes()
     new_codes = []
 
-    for code, code_date, added_at in scraped:
+    for code, code_date, expires_at, added_at in scraped:
         cursor.execute("SELECT code FROM codes WHERE code=?", (code,))
         if cursor.fetchone() is None:
             cursor.execute(
-                "INSERT INTO codes VALUES (?, ?, ?, ?)",
-                (code, "Manual", datetime.now().isoformat(), code_date)
+                "INSERT INTO codes (code, added_by, added_at, code_date, expires_at) VALUES (?, ?, ?, ?, ?)",
+                (code, "Manual", datetime.now().isoformat(), code_date, expires_at)
             )
-            new_codes.append((code, code_date, added_at))
+            new_codes.append((code, code_date, expires_at, added_at))
 
     conn.commit()
 
@@ -306,7 +328,7 @@ async def scrapenow(interaction: discord.Interaction):
 
 @bot.tree.command(description="Show all codes (paginated)")
 async def allcodes(interaction: discord.Interaction):
-    cursor.execute("SELECT code, code_date FROM codes ORDER BY added_at DESC")
+    cursor.execute("SELECT code, code_date, expires_at FROM codes ORDER BY added_at DESC")
     rows = cursor.fetchall()
     
     if not rows:
