@@ -130,24 +130,43 @@ def format_date(iso_date: str) -> str:
 
 async def scrape_codes():
     results = []
-    try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.get("https://codes.yar.gg/api/codes")
-            data = response.json()
+    headers = {
+        "User-Agent": "Mozilla/5.0 (compatible; WWM-CodesBot/1.0; +https://github.com/f0rrest-wwm/WWM-RedeemcodesTracker)",
+        "Accept": "application/json",
+    }
 
-            active_codes = data.get("active", [])
+    for attempt in range(3):
+        try:
+            async with httpx.AsyncClient(timeout=30.0, headers=headers, follow_redirects=True) as client:
+                response = await client.get("https://codes.yar.gg/api/codes")
 
-            for item in active_codes:
-                code = item.get("code")
-                added_at = item.get("addedAt")
-                if code:
-                    code_date = format_date(added_at) if added_at else None
-                    results.append((code.upper(), code_date, added_at))
+                if response.status_code != 200:
+                    print(f"[Scraper Error] HTTP {response.status_code} (attempt {attempt + 1}/3) — body: {response.text[:300]!r}")
+                    if attempt < 2:
+                        await asyncio.sleep(5)
+                        continue
+                    return results
 
-            print(f"[Scraper] Found {len(results)} active codes from API")
+                data = response.json()
 
-    except Exception as e:
-        print(f"[Scraper Error] {e}")
+                active_codes = data.get("active", [])
+
+                for item in active_codes:
+                    code = item.get("code")
+                    added_at = item.get("addedAt")
+                    if code:
+                        code_date = format_date(added_at) if added_at else None
+                        results.append((code.upper(), code_date, added_at))
+
+                print(f"[Scraper] Found {len(results)} active codes from API")
+                return results
+
+        except Exception as e:
+            print(f"[Scraper Error] Attempt {attempt + 1}/3: {e}")
+            if attempt < 2:
+                await asyncio.sleep(5)
+            else:
+                print("[Scraper] All retries failed")
 
     return results
 
@@ -174,165 +193,4 @@ async def post_new_codes(new_codes: list, added_by: str = "Auto"):
                 await channel.send(embed=embed)
                 await asyncio.sleep(1.4)
             except Exception as e:
-                print(f"Failed to post in {guild.name}: {e}")
-
-
-@tasks.loop(minutes=45)
-async def auto_scrape_task():
-    print("[Auto Scraper] Checking for new codes...")
-    scraped = await scrape_codes()
-    
-    new_codes = []
-    for code, code_date, added_at in scraped:
-        cursor.execute("SELECT code FROM codes WHERE code=?", (code,))
-        if cursor.fetchone() is None:
-            cursor.execute(
-                "INSERT INTO codes VALUES (?, ?, ?, ?)",
-                (code, "Auto", datetime.now().isoformat(), code_date)
-            )
-            new_codes.append((code, code_date, added_at))
-    
-    conn.commit()
-
-    if new_codes:
-        print(f"[Auto Scraper] Found {len(new_codes)} new codes")
-        await post_new_codes(new_codes)
-    else:
-        print("[Auto Scraper] No new codes found.")
-
-
-@auto_scrape_task.before_loop
-async def before_scrape():
-    await bot.wait_until_ready()
-
-
-# ====================== EVENTS & COMMANDS ======================
-
-@bot.event
-async def on_ready():
-    print(f"Logged in as {bot.user}")
-
-    try:
-        synced = await bot.tree.sync()
-        print(f"Synced {len(synced)} command(s)")
-    except Exception as e:
-        print(f"Failed to sync: {e}")
-
-    if not auto_scrape_task.is_running():
-        auto_scrape_task.start()
-        print("Auto scraper started")
-
-
-@bot.tree.command(description="Add codes manually")
-@checks.has_permissions(manage_guild=True)
-async def addcode(interaction: discord.Interaction, codes: str):
-    channel = get_channel(interaction.guild)
-
-    if channel is None:
-        if not interaction.user.guild_permissions.administrator:
-            await interaction.response.send_message("⚠️ An admin must setup the bot first.", ephemeral=True)
-            return
-
-        await interaction.response.send_message(
-            "Select the channel where codes should be posted:",
-            view=SetupView(),
-            ephemeral=True
-        )
-        return
-
-    added = []
-    for code in [c.strip().upper() for c in codes.replace(",", "\n").split("\n") if c.strip()]:
-        cursor.execute("SELECT code FROM codes WHERE code=?", (code,))
-        if cursor.fetchone():
-            continue
-
-        cursor.execute(
-            "INSERT INTO codes VALUES (?, ?, ?, ?)",
-            (code, interaction.user.name, datetime.now().isoformat(), None)
-        )
-        conn.commit()
-
-        embed = create_code_embed(code, None, interaction.user.name)
-        await channel.send(embed=embed)
-        added.append(code)
-
-    await interaction.response.send_message(f"Added **{len(added)}** code(s).", ephemeral=True)
-
-
-@bot.tree.command(description="Force check for new codes")
-@checks.has_permissions(administrator=True)
-async def scrapenow(interaction: discord.Interaction):
-    await interaction.response.defer(ephemeral=True)
-    
-    scraped = await scrape_codes()
-    new_codes = []
-
-    for code, code_date, added_at in scraped:
-        cursor.execute("SELECT code FROM codes WHERE code=?", (code,))
-        if cursor.fetchone() is None:
-            cursor.execute(
-                "INSERT INTO codes VALUES (?, ?, ?, ?)",
-                (code, "Manual", datetime.now().isoformat(), code_date)
-            )
-            new_codes.append((code, code_date, added_at))
-
-    conn.commit()
-
-    if new_codes:
-        await post_new_codes(new_codes, "Manual")
-        await interaction.followup.send(f"Found and posted **{len(new_codes)}** new codes.", ephemeral=True)
-    else:
-        await interaction.followup.send("No new codes found.", ephemeral=True)
-
-
-@bot.tree.command(description="Show all codes (paginated)")
-async def allcodes(interaction: discord.Interaction):
-    cursor.execute("SELECT code, code_date FROM codes ORDER BY added_at DESC")
-    rows = cursor.fetchall()
-    
-    if not rows:
-        return await interaction.response.send_message("No codes found.", ephemeral=True)
-
-    view = AllCodesView(rows, per_page=15)
-    await interaction.response.send_message(embed=view.get_embed(), view=view, ephemeral=True)
-
-
-@bot.tree.command(description="Help")
-async def help(interaction: discord.Interaction):
-    embed = discord.Embed(
-        title="Where Codes Meet",
-        description="Automatically tracks and posts new Where Winds Meet redeem codes.",
-        color=0x27AE60
-    )
-    embed.add_field(
-        name="Commands",
-        value=(
-            "`/allcodes` — Show all codes (paginated)\n"
-            "`/addcode` — Manually add codes (Mods)\n"
-            "`/scrapenow` — Force check for new codes (Admin)\n"
-            "`/help` — This message"
-        ),
-        inline=False
-    )
-    embed.set_footer(text="Codes update automatically every 45 minutes")
-    await interaction.response.send_message(embed=embed, ephemeral=True)
-
-
-@bot.tree.command()
-@checks.has_permissions(administrator=True)
-async def deletecode(interaction: discord.Interaction, code: str):
-    code = code.upper()
-    cursor.execute("DELETE FROM codes WHERE code=?", (code,))
-    conn.commit()
-    await interaction.response.send_message(f"Deleted `{code}`", ephemeral=True)
-
-
-@bot.tree.command()
-@checks.has_permissions(administrator=True)
-async def deleteallcodes(interaction: discord.Interaction):
-    cursor.execute("DELETE FROM codes")
-    conn.commit()
-    await interaction.response.send_message("All codes deleted.", ephemeral=True)
-
-
-bot.run(TOKEN)
+                print(f"Failed to post
